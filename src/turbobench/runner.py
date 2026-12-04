@@ -9,6 +9,7 @@ and selective resets.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import importlib
 import importlib.metadata
@@ -1248,7 +1249,11 @@ def _turbo_construction(
     overlay: tempfile.TemporaryDirectory[str] | None = None
     if provider in {"env-supermariobrosnes-turbo-emu", "env-stableretro-turbo"}:
         common["rom_path"] = rom_path
-    if provider == "env-stableretro-turbo" and profile.native_transition_exact:
+    if profile.parity_replay is not None and provider in {
+        "env-supermariobrosnes-turbo-emu", "env-stableretro-turbo"
+    }:
+        common["state_catalog"] = [Path(assets["state_paths"][state]) for state in profile.states]
+    elif provider == "env-stableretro-turbo" and profile.native_transition_exact:
         common["state_catalog"] = [
             assets.get("state_paths", {}).get(state, state) for state in profile.states
         ]
@@ -1569,9 +1574,12 @@ def _trace_transition(
     step: int,
     *,
     trace_ram: bool,
+    frame_captures: dict[int, list[dict[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any], np.ndarray]:
     observations, rewards, terminated, truncated, infos = adapter.step(action)
     frames = adapter.render_frames()
+    if frame_captures is not None and step in frame_captures:
+        frame_captures[step] = _encoded_frames(frames)
     done = np.logical_or(terminated, truncated)
     record: dict[str, Any] = {
         "step": step,
@@ -1588,6 +1596,13 @@ def _trace_transition(
         record["ram_sha256"] = _ram_hashes(rams)
         record["ram_shapes"] = [list(ram.shape) for ram in rams]
     return record, done
+
+
+def _encoded_frames(frames: Sequence[np.ndarray]) -> list[dict[str, Any]]:
+    return [
+        {"shape": list(frame.shape), "rgb": base64.b64encode(frame.tobytes()).decode("ascii")}
+        for frame in frames
+    ]
 
 
 def _snapshot_mismatches(
@@ -1647,6 +1662,17 @@ def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
         observations, reset_infos = adapter.initial_reset(int(request.get("seed", 123)))
         frames = adapter.render_frames()
         actions = np.asarray(request["actions"], dtype=np.int64)
+        capture_steps = request.get("capture_steps")
+        frame_captures = None
+        if capture_steps is not None:
+            if (
+                not 1 <= len(capture_steps) <= 3
+                or any(type(step) is not int or not 0 <= step <= len(actions) for step in capture_steps)
+            ):
+                raise ValueError("invalid parity frame capture steps")
+            frame_captures = {step: [] for step in capture_steps}
+            if 0 in frame_captures:
+                frame_captures[0] = _encoded_frames(frames)
         prepared = [adapter.benchmark_action(row) for row in actions]
         trace: list[dict[str, Any]] = []
         reset_points: list[list[int]] = []
@@ -1676,6 +1702,7 @@ def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
                 action,
                 step,
                 trace_ram=trace_ram,
+                frame_captures=frame_captures,
             )
             trace.append(record)
             reset_lanes = record["reset_lanes"]
@@ -1737,6 +1764,8 @@ def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
         }
         if snapshot_continuation is not None:
             result["snapshot_continuation"] = snapshot_continuation
+        if frame_captures is not None:
+            result["frame_captures"] = {str(step): values for step, values in frame_captures.items()}
         return result
     finally:
         adapter.close()
@@ -2053,6 +2082,21 @@ def execute(request: dict[str, Any]) -> dict[str, Any]:
 
     profile = request_profile(request)
     operation = request["operation"]
+    if profile.parity_replay is not None and operation == "trace":
+        from turbobench.profiles import action_stream_hash, canonical_actions, profile_hash
+
+        # A visual replay can stop at the last requested mismatch. The ordinary
+        # parity trace must execute the complete locked program.
+        full = canonical_actions(profile, int(request["shape"]), profile.full_parity_steps)
+        capture_steps = request.get("capture_steps")
+        expected = full[: max(capture_steps)] if capture_steps is not None else full
+        if (
+            request["actions"] != expected.tolist()
+            or request["seed"] != profile.run_seed
+            or request["action_stream_sha256"] != action_stream_hash(profile, expected)
+            or request["execution_spec"]["profile"]["sha256"] != profile_hash(profile)
+        ):
+            raise ValueError("runner actions or seed differ from the locked parity replay")
     if profile.action_stream_version == "captured-policy/v1" and operation in {
         "trace",
         "benchmark",

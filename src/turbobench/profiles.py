@@ -57,6 +57,11 @@ def canonical_actions(
     count = profile.measurement_steps if steps is None else steps
     if count <= 0:
         raise ValueError("steps must be positive")
+    if profile.parity_replay is not None:
+        actions = profile.parity_replay["actions"]
+        if shape != 1 or count != len(actions) or seed not in (None, profile.run_seed):
+            raise ValueError("replay parity requires its exact seeds, lengths, and lane shape")
+        return np.asarray(actions, dtype=np.int16).reshape(count, 1)
     if profile.action_stream_version == "captured-policy/v1":
         from turbobench.workloads import policy_decisions
 
@@ -140,6 +145,8 @@ def promo_action_hash(profile: Profile, actions: tuple[tuple[str, ...], ...]) ->
 
 
 def profile_payload(profile: Profile) -> dict[str, Any]:
+    if profile.parity_replay is not None:
+        return deepcopy(profile.parity_replay)
     if profile.resolved_workload is not None:
         return deepcopy(profile.resolved_workload)
     return deepcopy(get_profile_document(profile.id).payload)
@@ -150,6 +157,8 @@ def profile_hash(profile: Profile) -> str:
 
 
 def profile_toml(profile: Profile) -> str:
+    if profile.parity_replay is not None:
+        return f'schema = "turbobench.parity-replay-reference/v1"\nid = "{profile.id}"\nsha256 = "{profile_hash(profile)}"\n'
     if profile.resolved_workload is not None:
         # The resolved JSON is the authority; this TOML is an immutable pointer.
         return f'schema = "turbobench.resolved-workload-reference/v1"\nid = "{profile.id}"\nsha256 = "{profile_hash(profile)}"\n'

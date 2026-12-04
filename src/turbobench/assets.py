@@ -73,7 +73,9 @@ def discover_assets(profile: Profile) -> tuple[dict[str, Any], dict[str, Any]]:
     missing_states: list[str] = []
     for state in profile.states:
         expected_state = (
-            declaration["states"].get(state)
+            profile.parity_replay["state_sha256"]
+            if profile.parity_replay is not None
+            else declaration["states"].get(state)
             if declaration is not None
             else STATE_SHA256.get(profile.id, {}).get(state)
         )

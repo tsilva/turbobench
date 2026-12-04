@@ -315,6 +315,13 @@ def profile_from_workload(workload: dict[str, Any]) -> Profile:
 def request_profile(request: dict[str, Any]) -> Profile:
     from turbobench.profiles import get_profile
 
+    if "parity_replay" in request:
+        from turbobench.parity_profiles import replay_profile
+
+        profile = replay_profile(request["parity_replay"])
+        if request["profile"] != profile.id:
+            raise ValueError("request profile differs from resolved replay")
+        return profile
     if "resolved_workload" in request:
         profile = profile_from_workload(request["resolved_workload"])
         if request["profile"] != profile.id:

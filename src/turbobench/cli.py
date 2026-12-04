@@ -13,7 +13,7 @@ from turbobench import __version__
 from turbobench.assets import discover_assets
 from turbobench.bundle import verify_bundle
 from turbobench.engine import ComparisonOptions, generate_promo_for_bundle, run_comparison
-from turbobench.parity import ParityOptions, run_parity, verify_parity_receipt
+from turbobench.parity import ParityOptions, run_parity, run_parity_suite, verify_parity_receipt
 from turbobench.privacy import public_text
 from turbobench.profiles import PROFILES, get_profile, profile_hash
 from turbobench.providers import load_providers, parse_provider_ref
@@ -93,6 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a standardized cross-provider parity check without benchmarking",
     )
     parity.add_argument("profile")
+    parity.add_argument("--profiles", type=Path, help="environment-owned parity profiles JSON")
     parity.add_argument("--candidate", required=True, metavar="PROVIDER_REF")
     parity.add_argument(
         "--authority",
@@ -387,8 +388,13 @@ def _parity(args: argparse.Namespace, command: list[str]) -> int:
     candidate = parse_provider_ref(args.candidate, definitions)
     authority = parse_provider_ref(args.authority, definitions) if args.authority else None
     output = args.output or _default_parity_output(args.profile)
-    receipt, result = run_parity(
-        args.profile,
+    runner, arguments = (
+        (run_parity, (args.profile,))
+        if args.profiles is None
+        else (run_parity_suite, (args.profiles, args.profile))
+    )
+    receipt, result = runner(
+        *arguments,
         candidate,
         output,
         ParityOptions(
@@ -410,6 +416,7 @@ def _parity(args: argparse.Namespace, command: list[str]) -> int:
                 "passed": result["passed"],
                 "authority": result["authority"],
                 "authority_present": result["authority_present"],
+                **({"cases": result["cases"]} if "cases" in result else {}),
             },
             indent=2,
             sort_keys=True,

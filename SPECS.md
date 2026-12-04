@@ -9,6 +9,8 @@ turbobench gives reinforcement-learning environment authors and users a provider
 - Centralize cross-provider semantic parity in turbobench; provider repositories may retain internal consistency tests and diagnostic tools but must not duplicate cross-provider comparison logic.
 - Expose semantic-fidelity workflows as `parity` and `verify-parity`, using explicit candidate and authority roles without retaining oracle-named commands.
 - Keep official parity profiles immutable, versioned, declarative, and stored in turbobench; each profile must pin its exact authority, workload, quick workload, and required checks, and every change to those commitments must create a new profile version that environments adopt explicitly.
+- Allow environments to declare named diagnostic parity suites that select exact replay cases. Resolve standalone action programs and verified model-backed action captures to the same fixed input stream for both providers.
+- On replay frame mismatches, retain the total count and show the earliest differing frames from both providers with the changed pixels highlighted.
 - Use the original upstream provider as the semantic authority whenever direct comparison is possible; a Turbo authority is permitted only when direct comparison is impossible and the reason is declared by the profile.
 - Allow profiles to select only standard turbobench check types rather than execute arbitrary callbacks.
 - Require every parity profile to check exact action identity, observations, native frames, rewards, termination, truncation, resets, and selected information, plus every profile-specific exact or distributional check; missing required evidence must fail, and only declared lossless representation conversion may precede comparison.

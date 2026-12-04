@@ -25,6 +25,7 @@ from turbobench.engine import (
 )
 from turbobench.lifecycle import EXECUTION_PROTOCOL, AttestationError, require_attestation
 from turbobench.model import Profile, ProviderRef, ResolvedProvider
+from turbobench.parity_profiles import load_parity_profiles, replay_profile
 from turbobench.profiles import (
     action_stream_hash,
     canonical_actions,
@@ -74,9 +75,25 @@ def run_parity(
     authority_ref: ProviderRef | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     profile = get_profile(profile_id)
+    resolved_authority, candidate, excluded = _prepare_parity_pair(
+        profile, candidate_ref, options, authority_ref=authority_ref
+    )
+    return run_parity_resolved(
+        profile, resolved_authority, candidate, output, options, excluded=excluded
+    )
+
+
+def _prepare_parity_pair(
+    profile: Profile,
+    candidate_ref: ProviderRef,
+    options: ParityOptions,
+    *,
+    authority_ref: ProviderRef | None,
+    cache_context: str | None = None,
+) -> tuple[ResolvedProvider, ResolvedProvider, dict[str, tuple[dict[str, str], ...]]]:
     if not profile.accepts(candidate_ref.provider):
         raise ValueError(
-            f"{candidate_ref.provider!r} is not a candidate for parity profile {profile_id!r}"
+            f"{candidate_ref.provider!r} is not a candidate for parity profile {profile.id!r}"
         )
     definitions = load_providers()
     pinned_authority = ProviderRef(
@@ -85,7 +102,7 @@ def run_parity(
     authority = authority_ref or pinned_authority
     if authority.provider != profile.authority:
         raise ValueError(
-            f"authority override must use {profile.authority!r} for {profile_id!r}"
+            f"authority override must use {profile.authority!r} for {profile.id!r}"
         )
     options.report_progress(f"Resolving exact providers for {profile.id}")
     resolution = resolve_pair(
@@ -101,7 +118,7 @@ def run_parity(
         resolution.left,
         checkout_path=Path(authority.value) if authority.selector == "checkout" else None,
         artifact_path=Path(authority.value) if authority.selector == "artifact" else None,
-        cache_context=profile_hash(profile),
+        cache_context=cache_context or profile_hash(profile),
         progress=options.progress,
     )
     options.report_progress(f"Preparing isolated candidate runtime for {resolution.right.provider}")
@@ -109,21 +126,59 @@ def run_parity(
         resolution.right,
         checkout_path=Path(candidate_ref.value) if candidate_ref.selector == "checkout" else None,
         artifact_path=Path(candidate_ref.value) if candidate_ref.selector == "artifact" else None,
-        cache_context=profile_hash(profile),
+        cache_context=cache_context or profile_hash(profile),
         progress=options.progress,
     )
     if authority_ref is not None:
         resolved_authority = _add_diagnostic_reason(
             resolved_authority, "authority override"
         )
-    return run_parity_resolved(
-        profile,
-        resolved_authority,
-        candidate,
-        output,
-        options,
-        excluded=resolution.excluded,
+    return resolved_authority, candidate, resolution.excluded
+
+
+def run_parity_suite(
+    profiles_path: Path,
+    name: str,
+    candidate_ref: ProviderRef,
+    output: Path,
+    options: ParityOptions,
+    *,
+    authority_ref: ProviderRef | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    if options.quick or any(value is not None for value in (options.steps, options.shapes, options.seed)):
+        raise ValueError("use a named shorter replay suite instead of overriding its exact input stream")
+    profiles = load_parity_profiles(profiles_path, name)
+    authority, candidate, excluded = _prepare_parity_pair(
+        profiles[0], candidate_ref, options, authority_ref=authority_ref,
+        cache_context=canonical_json_hash([profile_hash(profile) for profile in profiles]),
     )
+    output = output.expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    cases = {}
+    for profile in profiles:
+        assert profile.parity_replay is not None
+        case = profile.parity_replay["case"]
+        receipt, result = run_parity_resolved(
+            profile, authority, candidate, output / case, options, excluded=excluded
+        )
+        cases[case] = {
+            "receipt": receipt.name,
+            "receipt_id": read_json(receipt / "manifest.json")["receipt_id"],
+            "profile": result["profile"],
+            "passed": result["passed"],
+            "frame_mismatches": result["frame_mismatches"],
+        }
+    summary = {
+        "schema": "turbobench.parity-suite/v1",
+        "suite": name,
+        "passed": all(case["passed"] for case in cases.values()),
+        "authority": authority.provider,
+        "authority_present": True,
+        "cases": cases,
+    }
+    summary["suite_sha256"] = canonical_json_hash(summary)
+    write_json(output / "suite.json", summary)
+    return output, summary
 
 
 def run_parity_resolved(
@@ -188,8 +243,11 @@ def run_parity_resolved(
             profile_toml(profile), encoding="utf-8"
         )
         write_json(partial / "resolved-lock.json", lock)
+        if profile.parity_replay is not None:
+            write_json(partial / "parity-replay.json", profile.parity_replay)
 
         checks: dict[str, Any] = {}
+        visuals: dict[str, Any] = {}
         action_records: dict[str, Any] = {}
         require_ram = _requires_ram(profile, authority, candidate)
         snapshot_prefix, snapshot_suffix = _snapshot_window(profile, steps)
@@ -232,7 +290,7 @@ def run_parity_resolved(
             )
         for shape in shapes:
             options.report_progress(
-                f"Exact parity trace for shape {shape}: {steps} seeded transitions"
+                f"Exact parity trace for {profile.id}, shape {shape}: {steps} transitions"
             )
             actions = canonical_actions(profile, shape, steps, seed=seed)
             stream_hash = action_stream_hash(profile, actions)
@@ -242,6 +300,10 @@ def run_parity_resolved(
                 "steps": steps,
                 "sha256": stream_hash,
             }
+            authority_spec = _execution_spec_for(authority, profile, shape, asset_record)
+            candidate_spec = _execution_spec_for(candidate, profile, shape, asset_record)
+            authority_attestation = contract_attestations["authority"][str(shape)]
+            candidate_attestation = contract_attestations["candidate"][str(shape)]
             left_trace = _trace(
                 partial,
                 authority,
@@ -254,10 +316,8 @@ def run_parity_resolved(
                 trace_ram=require_ram,
                 snapshot_prefix_steps=snapshot_prefix,
                 snapshot_suffix_steps=snapshot_suffix,
-                execution_spec_record=_execution_spec_for(
-                    authority, profile, shape, asset_record
-                ),
-                contract_attestation=contract_attestations["authority"][str(shape)],
+                execution_spec_record=authority_spec,
+                contract_attestation=authority_attestation,
             )
             right_trace = _trace(
                 partial,
@@ -271,14 +331,37 @@ def run_parity_resolved(
                 trace_ram=require_ram,
                 snapshot_prefix_steps=snapshot_prefix,
                 snapshot_suffix_steps=snapshot_suffix,
-                execution_spec_record=_execution_spec_for(
-                    candidate, profile, shape, asset_record
-                ),
-                contract_attestation=contract_attestations["candidate"][str(shape)],
+                execution_spec_record=candidate_spec,
+                contract_attestation=candidate_attestation,
             )
             checks[str(shape)] = compare_traces(
                 left_trace, right_trace, profile, require_snapshot=True
             )
+            if profile.parity_replay is not None:
+                from turbobench.parity_frames import frame_mismatches, write_frame_comparison
+
+                differing = frame_mismatches(left_trace, right_trace)
+                frames = []
+                if differing:
+                    capture_steps = tuple(sorted({item[0] for item in differing[:3]}))
+                    prefix = actions[: capture_steps[-1]]
+                    prefix_hash = action_stream_hash(profile, prefix)
+                    left_frames = _trace(
+                        partial, authority, profile, shape, prefix, prefix_hash, assets,
+                        side="authority-frames", execution_spec_record=authority_spec,
+                        contract_attestation=authority_attestation, capture_steps=capture_steps,
+                    )
+                    right_frames = _trace(
+                        partial, candidate, profile, shape, prefix, prefix_hash, assets,
+                        side="candidate-frames", execution_spec_record=candidate_spec,
+                        contract_attestation=candidate_attestation, capture_steps=capture_steps,
+                    )
+                    directory = partial / "verification" / f"shape-{shape}-frames"
+                    for mismatch in differing[:3]:
+                        frame = write_frame_comparison(directory, mismatch, left_frames, right_frames)
+                        frame["file"] = (directory / frame["file"]).relative_to(partial).as_posix()
+                        frames.append(frame)
+                visuals[str(shape)] = {"count": len(differing), "examples": frames}
             options.report_progress(
                 f"Shape {shape}: {'passed' if checks[str(shape)]['passed'] else 'failed'}"
             )
@@ -337,7 +420,8 @@ def run_parity_resolved(
             and (distribution_check is None or distribution_check["passed"])
         )
         canonical_workload = (
-            not options.quick
+            profile.parity_replay is None
+            and not options.quick
             and options.steps is None
             and options.shapes is None
             and options.seed is None
@@ -387,9 +471,13 @@ def run_parity_resolved(
                 "source_sha256": harness_source_hash(),
             },
         }
+        if profile.parity_replay is not None:
+            result["frame_mismatches"] = visuals
         write_json(partial / "verification" / "parity-exact.json", result)
         write_json(partial / "result.json", result)
         _finalize_parity_manifest(partial)
+        if not passed and profile.parity_replay is not None:
+            return partial, result
         verification = verify_parity_receipt(partial)
         if not verification["passed"]:
             raise RuntimeError(
@@ -412,6 +500,8 @@ def verify_parity_receipt(
     require_provider: str | None = None,
 ) -> dict[str, Any]:
     root = receipt.expanduser().resolve()
+    if (root / "suite.json").is_file():
+        return _verify_parity_suite(root, require_canonical, require_provider)
     errors: list[str] = []
     warnings: list[str] = []
     manifest_path = root / "manifest.json"
@@ -444,7 +534,16 @@ def verify_parity_receipt(
     try:
         result = read_json(root / "result.json")
         lock = read_json(root / "resolved-lock.json")
-        profile = get_profile(result["profile"]["id"])
+        replay_path = root / "parity-replay.json"
+        profile = (
+            replay_profile(read_json(replay_path))
+            if replay_path.is_file()
+            else get_profile(result["profile"]["id"])
+        )
+        if profile.id != result["profile"]["id"]:
+            errors.append("receipt profile ID differs from the resolved workload")
+        if profile.parity_replay is not None and result.get("claim", {}).get("status") != "diagnostic":
+            errors.append("environment replay receipt is not diagnostic")
         result_schema = result.get("schema")
         if result_schema not in {PARITY_RESULT_SCHEMA, "turbobench.parity-result/v2"}:
             errors.append("unsupported parity result schema")
@@ -455,7 +554,7 @@ def verify_parity_receipt(
         if result["profile"].get("sha256") != profile_hash(profile):
             errors.append("receipt profile hash is inconsistent")
         if (root / "profile.toml").read_text(encoding="utf-8") != profile_toml(profile):
-            errors.append("profile.toml does not match the built-in profile")
+            errors.append("profile.toml does not match the resolved profile")
         if result.get("lock_sha256") != canonical_json_hash(lock):
             errors.append("resolved lock hash is inconsistent")
         if lock.get("profile") != result.get("profile"):
@@ -548,6 +647,8 @@ def verify_parity_receipt(
         ):
             errors.append("receipt representation conversion differs from the workload")
         if require_canonical:
+            if profile.parity_replay is not None:
+                errors.append("environment replay receipts are diagnostic")
             if result.get("claim", {}).get("status") != "official":
                 errors.append("canonical receipt is not an official parity claim")
             expected_shapes = {str(shape) for shape in profile.parity_shapes}
@@ -591,7 +692,7 @@ def verify_parity_receipt(
                 f"portable output violation: {item}"
                 for item in find_portability_violations(read_json(payload_path))
             )
-    except (KeyError, OSError, ValueError) as exc:
+    except (KeyError, OSError, TypeError, ValueError) as exc:
         errors.append(f"parity receipt is inconsistent: {exc}")
     return {
         "passed": not errors,
@@ -600,6 +701,51 @@ def verify_parity_receipt(
         "errors": errors,
         "warnings": warnings,
     }
+
+
+def _verify_parity_suite(
+    root: Path, require_canonical: bool, require_provider: str | None,
+) -> dict[str, Any]:
+    errors = ["environment replay suites are diagnostic"] if require_canonical else []
+    try:
+        suite = read_json(root / "suite.json")
+        content = {key: value for key, value in suite.items() if key != "suite_sha256"}
+        cases = suite["cases"]
+        if suite["schema"] != "turbobench.parity-suite/v1" or not cases:
+            raise ValueError("invalid parity suite")
+        if suite["suite_sha256"] != canonical_json_hash(content):
+            errors.append("parity suite digest is inconsistent")
+        declared = {case["receipt"] for case in cases.values()}
+        if declared != {path.name for path in root.iterdir() if path.is_dir()}:
+            errors.append("parity suite receipt inventory differs")
+        if suite["passed"] != all(case["passed"] for case in cases.values()):
+            errors.append("parity suite pass flag is inconsistent")
+        for name, case in cases.items():
+            directory = root / case["receipt"]
+            if (
+                directory.parent != root
+                or directory.name not in (name, f"{name}.partial")
+                or directory.is_symlink()
+                or not (directory / "manifest.json").is_file()
+                or (directory / "suite.json").exists()
+            ):
+                errors.append(f"invalid receipt directory for parity case {name!r}")
+                continue
+            result = read_json(directory / "result.json")
+            replay = read_json(directory / "parity-replay.json")
+            if replay["suite"] != suite["suite"] or replay["case"] != name:
+                errors.append(f"parity case {name!r} belongs to a different suite or case")
+            if result.get("authority") != suite.get("authority"):
+                errors.append(f"parity case {name!r} uses a different authority")
+            if any(result.get(key) != case.get(key) for key in ("profile", "passed", "frame_mismatches")):
+                errors.append(f"parity case {name!r} summary differs from its receipt")
+            check = verify_parity_receipt(directory, require_provider=require_provider)
+            if check.get("receipt_id") != case["receipt_id"]:
+                errors.append(f"parity case {name!r} binds a different receipt")
+            errors.extend(f"{name}: {error}" for error in check["errors"])
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        errors.append(f"parity suite is inconsistent: {exc}")
+    return {"passed": not errors, "errors": errors}
 
 
 def _verify_parity_attestations(

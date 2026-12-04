@@ -27,12 +27,16 @@ changes and nonignored untracked source are copied into an isolated snapshot;
 the live checkout is never installed directly.
 
 ```bash
-turbobench parity supermario/world1-v1 \
+uvx --from turbobench-cli turbobench parity supermario/world1-v1 \
   --candidate env-supermariobrosnes-turbo-emu@checkout:/path/to/env-SuperMarioBrosNes-turbo-emu \
   --allow-dirty --quick
 ```
 
-Keep receipts outside source repositories because they contain machine and
+Use `@VERSION` in the same candidate reference to test an exact PyPI release.
+TurboBench resolves and installs that distribution in its own runtime.
+Use `@latest` to select the newest eligible release after the quarantine period.
+
+Keep receipts out of source control because they contain machine and
 checkout provenance. An ordinary integrity check accepts checkout or diagnostic
 workload evidence. For a release, build the exact final wheel first. The
 canonical gate requires the full workload, pinned authority, and that wheel:
@@ -59,3 +63,45 @@ artifacts can establish equality through the same exact authority. Missing
 shapes run selected-pair correctness normally; comparison never starts an
 unselected authority. Receipt integrity, profile, artifact, authority,
 conversion, or action-stream mismatches fail closed.
+
+## Environment-owned replay suites
+
+Select a named suite from a provider's JSON file to check gameplay trajectories
+with the same authority and exact comparison rules as a built-in profile.
+
+```bash
+turbobench parity minimal \
+  --profiles tests/fixtures/level-clear-replays/parity-profiles.json \
+  --candidate env-supermariobrosnes-turbo-emu@artifact:/absolute/path/to/candidate.whl \
+  --output /external/evidence/mario-level-1
+turbobench verify-parity /external/evidence/mario-level-1
+```
+
+Mario's `minimal` suite replays the Level 1-1 clear. Its `full` suite contains all
+32 level clears as separate one-lane cases. These suites are diagnostic. Release
+certification still uses the immutable `supermario/world1-v1` profile.
+Supply the ROM and selected saved states through the usual TurboBench asset
+discovery or set `TURBOBENCH_ASSET_ROOT`. Mario ships the saved states in its
+source checkout, and TurboBench checks each selected state's recorded digest.
+
+The JSON file has schema `turbobench.environment-parity/v1`, a `base_profile`
+ID, and a `profiles` object mapping names to ordered lists of case names. Case
+names select either source below. Paths are relative to the profiles file.
+
+- Set `action_corpus` to a level-clear manifest. TurboBench reads the adjacent
+  GradLab ActionProgram v2 ZIP for each selected level. The manifest supplies
+  the button table, state and program hashes, and cadence. The program supplies
+  the exact decisions and reset seed.
+- Add a `model_cases` entry for each saved policy capture. Its fields are
+  `state`, `state_sha256`, `checkpoint_sha256`, and `capture`. The latter
+  points to the GradLab capture package consumed by `policy-pack`, with
+  `model.zip`, `model.json`, `recipe.json`, `capture.json`, `actions.json`,
+  and `provenance.json` in one directory. Capture the model's executed
+  controller actions once with zero reset NOOPs and no sticky actions. TurboBench
+  verifies the checkpoint, training cadence, and action capture, then replays
+  that same sequence against both providers.
+
+The suite lists each case's independently verifiable receipt. Failed cases
+retain their evidence in a `.partial` directory and the command exits with
+status 1. If native frames differ, the case reports the count and saves PNGs
+for up to the first three step and lane pairs under `verification/`.

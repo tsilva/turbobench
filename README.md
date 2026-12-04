@@ -22,18 +22,11 @@ It records exact versions, hashes, and verification evidence in local bundles.
 Requires Python 3.11+, uv, FFmpeg, and FFprobe. Isolated provider environments
 default to CPython 3.14.
 
-Install [turbobench-cli 2.0.11](https://pypi.org/project/turbobench-cli/2.0.11/):
+Run [TurboBench from PyPI](https://pypi.org/project/turbobench-cli/) with uvx.
 
 ```bash
-uv tool install turbobench-cli==2.0.11
-```
-
-Choose a workload and check the host:
-
-```bash
-turbobench profiles list
-turbobench providers list
-turbobench doctor vizdoom/basic-v1
+uvx --from turbobench-cli turbobench profiles list
+uvx --from turbobench-cli turbobench doctor vizdoom/basic-v1
 ```
 
 The host check reports missing tools or assets before you run parity or

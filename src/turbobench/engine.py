@@ -738,6 +738,7 @@ def _base_request(
         "import_name": provider.import_name,
         "environment_class": provider.environment_class,
         "profile": profile.id,
+        **({"parity_replay": profile.parity_replay} if profile.parity_replay is not None else {}),
         **(
             {"resolved_workload": profile.resolved_workload}
             if profile.resolved_workload is not None
@@ -746,7 +747,7 @@ def _base_request(
         "shape": shape,
         "assets": assets,
         "fake_speed": speed,
-        "seed": 123,
+        "seed": profile.run_seed,
         **policy_benchmark_settings(profile),
     }
 
@@ -915,6 +916,7 @@ def _trace(
     trace_ram: bool = False,
     snapshot_prefix_steps: int = 0,
     snapshot_suffix_steps: int = 0,
+    capture_steps: tuple[int, ...] | None = None,
 ) -> dict[str, Any]:
     path = bundle / "raw" / f"shape-{shape}" / f"trace-{side}.json"
     if path.is_file():
@@ -932,6 +934,8 @@ def _trace(
         "execution_spec": execution_spec_record,
         "contract_attestation": contract_attestation,
     }
+    if capture_steps is not None:
+        request["capture_steps"] = list(capture_steps)
     response = invoke_runner(
         provider,
         request,

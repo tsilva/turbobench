@@ -2,8 +2,9 @@ from copy import deepcopy
 
 import pytest
 
+from turbobench.parity_profiles import SCHEMA, load_parity_profiles
 from turbobench.policy_contracts import normalize_policy
-from turbobench.profiles import profile_hash, profile_payload
+from turbobench.profiles import canonical_actions, profile_hash, profile_payload
 from turbobench.proofs import finalize_proof, pack_policy_resolved, require_proof
 from turbobench.util import canonical_json_hash, read_json, sha256_file, write_json
 from turbobench.workloads import (
@@ -116,6 +117,44 @@ def test_firstwall_derived_settings_and_order(policy_files):
     assert contract["execution_contract"]["task_wrapper"]["identity"] == "saved-task-fixture"
     assert profile_payload(profile) == workload
     assert profile_hash(profile) == canonical_json_hash(workload)
+
+
+def test_model_backed_parity_uses_verified_executed_actions(policy_files):
+    root = policy_files
+    recipe = read_json(root / "recipe.json")
+    recipe["recipe"]["environment"]["preprocessing"]["frame_skip"] = 4
+    write_json(root / "recipe.json", recipe)
+    model = read_json(root / "model.json")
+    model["recipe"]["sha256"] = sha256_file(root / "recipe.json")
+    write_json(root / "model.json", model)
+    capture = read_json(root / "capture.json")
+    capture["frame_skip"] = 4
+    capture["contract"]["frame_skip"] = {"training": 4, "playback": 4}
+    capture["initial"]["reset_info"]["noop_reset_count"] = 0
+    write_json(root / "capture.json", capture)
+    actions = read_json(root / "actions.json")
+    actions["reset_noop_prefix"] = 0
+    actions["policy_frame_skip"] = 4
+    actions["actions"] = [action for action in actions["actions"][1:] for _ in range(2)]
+    write_json(root / "actions.json", actions)
+    config = root.parent / "profiles.json"
+    write_json(config, {
+        "schema": SCHEMA,
+        "base_profile": "breakout/start-v1",
+        "model_cases": {"test-model": {
+            "state": "Start",
+            "state_sha256": "a" * 64,
+            "checkpoint_sha256": model["checkpoint"]["sha256"],
+            "capture": root.name,
+        }},
+        "profiles": {"minimal": ["test-model"]},
+    })
+    profile, = load_parity_profiles(config, "minimal")
+    assert canonical_actions(profile, 1, 4).ravel().tolist() == [0, 1, 2, 0]
+    assert profile.parity_replay["policy"]["kind"] == "model"
+    (root / "model.zip").write_bytes(b"edited")
+    with pytest.raises(ValueError, match="checkpoint bytes"):
+        load_parity_profiles(config, "minimal")
 
 
 def test_changed_recipe_needs_no_new_profile(policy_files):
