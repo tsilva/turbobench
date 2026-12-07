@@ -28,6 +28,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from turbobench.correctness import trace_record_mismatches
 from turbobench.lifecycle import (
     attest,
     evidence_binding,
@@ -72,6 +73,7 @@ class ScalarWorkerConfig:
     state_paths: tuple[tuple[str, str], ...] = ()
     noop_reset_max: int = 0
     representation_conversion: str = ""
+    maxpool_last_two: bool = False
 
 
 class ScalarPreprocessingEnv:
@@ -93,6 +95,7 @@ class ScalarPreprocessingEnv:
         self._channels = channels
         self._stack = np.empty((channels * config.frame_stack, *config.resize), dtype=np.uint8)
         self._raw_frame: np.ndarray | None = None
+        self._pool_buffer: np.ndarray | None = None
         self._parity_action_history: list[np.ndarray] = []
         self._parity_reset_seed: int | None = None
         self._restoring_snapshot = False
@@ -158,7 +161,16 @@ class ScalarPreprocessingEnv:
         truncated = False
         info: dict[str, Any] = {}
         observation: Any = None
+        penultimate_rgb: np.ndarray | None = None
         for _ in range(self.config.frame_skip):
+            if self.config.maxpool_last_two and observation is not None:
+                rgb = _normalize_scalar_rgb(_screen(observation), self.config)
+                # Retain this frame before the emulator can reuse its storage.
+                if self._pool_buffer is None:
+                    self._pool_buffer = rgb.copy()
+                else:
+                    np.copyto(self._pool_buffer, rgb)
+                penultimate_rgb = self._pool_buffer
             observation, reward, terminated, truncated, info = self.env.step(action)
             total_reward += float(reward)
             if terminated or truncated:
@@ -178,7 +190,10 @@ class ScalarPreprocessingEnv:
             self._stack[-self._channels :] = last_frame
             return self._stack.copy(), total_reward, terminated, truncated, info
         self._raw_frame = _normalize_scalar_rgb(_screen(observation), self.config)
-        frame = preprocess_frame(self._raw_frame, self.config)
+        rgb = self._raw_frame
+        if penultimate_rgb is not None:
+            rgb = np.maximum(penultimate_rgb, rgb, out=penultimate_rgb)
+        frame = preprocess_frame(rgb, self.config)
         if self._stack.shape[0] > self._channels:
             self._stack[: -self._channels] = self._stack[self._channels :]
         self._stack[-self._channels :] = frame
@@ -1466,6 +1481,8 @@ def _create_scalar_adapter(request: dict[str, Any], profile: Profile, frame_skip
 
     shape = int(request["shape"])
     provider = str(request["provider"])
+    if profile.maxpool_last_two and provider != "stable-retro":
+        raise ValueError(f"{provider} scalar adapter does not support max pooling")
     assets = request.get("assets", {})
     overlay: tempfile.TemporaryDirectory[str] | None = None
     integration_path: str | None = None
@@ -1482,6 +1499,7 @@ def _create_scalar_adapter(request: dict[str, Any], profile: Profile, frame_skip
             integration_path=integration_path,
             frame_skip=frame_skip,
             frame_stack=profile.frame_stack,
+            maxpool_last_two=profile.maxpool_last_two,
             crop_top=profile.crop_top,
             crop_bottom=profile.crop_bottom,
             crop_mode=profile.crop_mode,
@@ -1656,6 +1674,19 @@ def _workload_lifecycle(adapter: Adapter | FakeAdapter) -> dict[str, Any]:
 
 
 def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
+    reference = None
+    if "reference_trace_path" in request:
+        reference = read_json(Path(request["reference_trace_path"]))
+        if (
+            profile.parity_replay is None
+            or request.get("capture_steps") is not None
+            or reference["profile"] != profile.id
+            or reference["shape"] != request["shape"]
+            or reference["action_stream_sha256"] != request["action_stream_sha256"]
+            or len(reference["steps"]) != len(request["actions"])
+        ):
+            raise ValueError("fail-fast reference differs from the locked parity replay")
+
     adapter = _create_workload_adapter(request, profile)
     result: dict[str, Any] | None = None
     try:
@@ -1695,7 +1726,14 @@ def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
             rams = adapter.rams()
             initial["ram_sha256"] = _ram_hashes(rams)
             initial["ram_shapes"] = [list(ram.shape) for ram in rams]
+        stopped = (
+            0 if reference is not None
+            and trace_record_mismatches(reference["initial"], initial, profile, step=0)
+            else None
+        )
         for step, action in enumerate(prepared, start=1):
+            if stopped is not None:
+                break
             record, done = _trace_transition(
                 adapter,
                 profile,
@@ -1705,6 +1743,11 @@ def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
                 frame_captures=frame_captures,
             )
             trace.append(record)
+            if reference is not None and trace_record_mismatches(
+                reference["steps"][step - 1], record, profile, step=step,
+            ):
+                stopped = step
+                break
             reset_lanes = record["reset_lanes"]
             if reset_lanes:
                 adapter.selective_reset(done)
@@ -1716,7 +1759,7 @@ def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
                 snapshots = adapter.capture_snapshots()
 
         snapshot_continuation = None
-        if snapshots is not None:
+        if snapshots is not None and stopped is None:
             expected = _snapshot_episode_window(trace, snapshot_prefix, snapshot_suffix)
             adapter.restore_snapshots(snapshots)
             replayed: list[dict[str, Any]] = []
@@ -1732,6 +1775,9 @@ def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
                     trace_ram=trace_ram,
                 )
                 replayed.append(record)
+                if reference is not None and record != expected[len(replayed) - 1]:
+                    stopped = offset
+                    break
                 if record["reset_lanes"]:
                     adapter.selective_reset(done)
                     adapter.render_frames()
@@ -1762,6 +1808,8 @@ def run_trace(request: dict[str, Any], profile: Profile) -> dict[str, Any]:
             "environment": adapter.metadata(),
             "lifecycle": _workload_lifecycle(adapter),
         }
+        if stopped is not None:
+            result["stopped_at_mismatch"] = stopped
         if snapshot_continuation is not None:
             result["snapshot_continuation"] = snapshot_continuation
         if frame_captures is not None:
@@ -1903,7 +1951,7 @@ def run_declaration(request: dict[str, Any], profile: Profile) -> dict[str, Any]
                 "supported_observation_color_modes": ["grayscale"],
                 "supported_resize_algorithms": ["area"],
                 "supported_crop_modes": ["remove", "mask"],
-                "supports_maxpool_last_two": False,
+                "supports_maxpool_last_two": request["adapter"] == "stable-retro-scalar",
             }
         states = _jsonable(getattr(env, "state_catalog", profile.states))
         table = getattr(adapter, "_table", tuple(profile.action_table.values()))

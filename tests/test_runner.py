@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from turbobench.profiles import (
 from turbobench.runner import (
     Adapter,
     FakeAdapter,
+    ScalarPreprocessingEnv,
     ScalarWorkerConfig,
     _button_masks,
     _canonical_raw_rgb,
@@ -119,6 +121,68 @@ def test_exact_mario_raw_frames_decode_to_lossless_native_rgb565_codes() -> None
         _semantic_raw_rgb(native, profile, "env-supermariobrosnes-turbo-emu"),
         _semantic_raw_rgb(expanded, profile, "stable-retro"),
     )
+
+
+
+@pytest.mark.parametrize(
+    ("pooling", "subframes", "terminal"),
+    [
+        (True, 1, "terminated"),
+        (True, 2, "truncated"),
+        (True, 3, "terminated"),
+        (True, 4, None),
+        (False, 4, None),
+    ],
+)
+def test_scalar_stable_retro_pools_only_the_current_step_rgb_frames(
+    monkeypatch: pytest.MonkeyPatch, pooling: bool, subframes: int, terminal: str | None,
+) -> None:
+    monkeypatch.setitem(
+        sys.modules, "gymnasium", SimpleNamespace(spaces=SimpleNamespace(Box=SimpleNamespace))
+    )
+    frames = np.asarray(
+        [[200, 200, 200], [0, 100, 10], [100, 0, 20], [10, 0, 50]], dtype=np.uint8
+    ).reshape(4, 1, 1, 3)
+    screen = np.empty_like(frames[0])
+    count = 0
+
+    def reset(**_kwargs):
+        nonlocal count
+        count = 0
+        screen.fill(255)
+        return screen, {"frame": 0}
+
+    def step(_action):
+        nonlocal count
+        np.copyto(screen, frames[count])
+        count += 1
+        end = count == subframes
+        return screen, 1.0, end and terminal == "terminated", end and terminal == "truncated", {
+            "frame": count,
+        }
+
+    env = SimpleNamespace(
+        unwrapped=SimpleNamespace(buttons=("RIGHT",)), action_space=SimpleNamespace(),
+        reset=reset, step=step,
+    )
+    config = ScalarWorkerConfig(
+        provider="stable-retro", game="SuperMarioBros-Nes-v0", state="Level1-1",
+        integration_path=None, frame_skip=4, frame_stack=2, crop_top=0, crop_bottom=0,
+        crop_mode="remove", grayscale=True, resize=(1, 1), maxpool_last_two=pooling,
+    )
+    worker = ScalarPreprocessingEnv(env, config)
+    for _ in range(2):
+        worker.reset(seed=123)
+        observation, reward, terminated, truncated, info = worker.step(np.asarray([1]))
+        start = subframes - 2 if pooling and subframes > 1 else subframes - 1
+        expected_rgb = frames[start:subframes].max(axis=0)
+        np.testing.assert_array_equal(observation[0], [[255]])
+        np.testing.assert_array_equal(observation[1:], preprocess_frame(expected_rgb, config))
+        np.testing.assert_array_equal(worker.render(), frames[subframes - 1])
+        assert (count, reward, terminated, truncated, info) == (
+            subframes, float(subframes), terminal == "terminated", terminal == "truncated",
+            {"frame": subframes},
+        )
 
 
 def test_upstream_atari_scalar_policy_pixels_preserve_bgr_transport() -> None:

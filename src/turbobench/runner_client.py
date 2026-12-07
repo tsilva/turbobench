@@ -8,7 +8,9 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from turbobench.model import ResolvedProvider
@@ -16,6 +18,10 @@ from turbobench.util import read_json, write_json
 
 _ABSOLUTE_PATH = re.compile(r"(?<![A-Za-z0-9_.-])(?:/[A-Za-z0-9_.+@%:,=-]+){2,}")
 RUNNER_TIMEOUT_SECONDS = 900
+
+
+class RunnerCancelled(RuntimeError):
+    """A parity suite cancelled this isolated runner."""
 
 
 def _runner_timeout_seconds(request: dict[str, Any]) -> int:
@@ -42,7 +48,10 @@ def invoke_runner(
     request: dict[str, Any],
     *,
     log_path: Path,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
+    if cancel is not None and cancel.is_set():
+        raise RunnerCancelled()
     if not provider.runtime_python:
         raise RuntimeError(f"provider {provider.provider} has no prepared runtime")
     timeout_seconds = _runner_timeout_seconds(request)
@@ -80,7 +89,7 @@ def invoke_runner(
             start_new_session=os.name != "nt",
         )
         try:
-            stdout, _stderr = process.communicate(timeout=timeout_seconds)
+            stdout = _communicate(process, timeout_seconds, cancel)
         except subprocess.TimeoutExpired:
             stdout = _terminate_runner(process)
             redacted_log = _ABSOLUTE_PATH.sub("<redacted-path>", stdout or "")
@@ -103,6 +112,23 @@ def invoke_runner(
         if not response_path.is_file():
             raise RuntimeError(f"{provider.provider} runner produced no response")
         return read_json(response_path)
+
+
+def _communicate(
+    process: subprocess.Popen[str], timeout_seconds: int, cancel: Event | None,
+) -> str:
+    if cancel is None:
+        return process.communicate(timeout=timeout_seconds)[0]
+    deadline = time.monotonic() + timeout_seconds
+    while not cancel.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout_seconds)
+        try:
+            return process.communicate(timeout=min(remaining, 0.1))[0]
+        except subprocess.TimeoutExpired:
+            continue
+    raise RunnerCancelled()
 
 
 def _terminate_runner(process: subprocess.Popen[str]) -> str:

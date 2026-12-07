@@ -107,6 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
     parity.add_argument("--steps", type=int, help="diagnostic workload override")
     parity.add_argument("--shapes", type=_shapes, help="diagnostic lane-shape override")
     parity.add_argument("--seed", type=int, help="diagnostic action-seed override")
+    parity.add_argument("--jobs", type=int, default=1, help="parallel level checks for a named suite")
+    parity.add_argument("--fail-fast", action="store_true", help="stop a named suite at its first mismatch")
+
 
     verify = commands.add_parser("verify", help="verify bundle integrity and consistency")
     verify.add_argument("bundle", type=Path)
@@ -400,6 +403,8 @@ def _parity(args: argparse.Namespace, command: list[str]) -> int:
         ParityOptions(
             allow_dirty=args.allow_dirty,
             quick=args.quick,
+            jobs=args.jobs,
+            fail_fast=args.fail_fast,
             python_minor=args.python_minor,
             steps=args.steps,
             shapes=args.shapes,
@@ -416,7 +421,10 @@ def _parity(args: argparse.Namespace, command: list[str]) -> int:
                 "passed": result["passed"],
                 "authority": result["authority"],
                 "authority_present": result["authority_present"],
-                **({"cases": result["cases"]} if "cases" in result else {}),
+                **(
+                    {"cases": result["cases"], "stopped_cases": result["stopped_cases"]}
+                    if "cases" in result else {}
+                ),
             },
             indent=2,
             sort_keys=True,

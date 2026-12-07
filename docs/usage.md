@@ -9,7 +9,7 @@ showcases in the development checkout.
 
 The published profiles are `supermario/world1-v1`, `breakout/start-v1`, and
 `vizdoom/basic-v1`. The development checkout also includes
-`breakout/firstwall-policy-v1` for captured-policy comparisons. A profile's same
+`supermario/world1-maxpool-v1` and `breakout/firstwall-policy-v1`. A profile's same
 ID selects the performance workload and parity contract. Run
 `turbobench profiles list` to inspect the profiles in your installed version.
 
@@ -25,6 +25,33 @@ releases still inside the seven-day quarantine. Every run resolves its selectors
 to exact, isolated, hash-recorded artifacts. Local checkout and artifact selectors
 are supported by independent comparisons and parity, not the two-host release
 workflow.
+
+## Mario comparisons with max pooling
+
+Use `supermario/world1-maxpool-v1` to compare Mario Turbo and original
+Stable Retro at frame skip 4 with max pooling enabled. The adapter pools the
+last two RGB frames reached by each action repeat before grayscale conversion
+and resizing. If a repeat ends on its first frame, that frame supplies the
+observation. Native-frame parity still compares the final unpooled frame.
+
+Run parity for the full profile and for the remaining benchmark lane counts.
+
+```bash
+turbobench parity supermario/world1-maxpool-v1 \
+  --candidate env-supermariobrosnes-turbo-emu@0.7.6 --output maxpool-parity
+turbobench parity supermario/world1-maxpool-v1 \
+  --candidate env-supermariobrosnes-turbo-emu@0.7.6 --shapes 16,32 --steps 256 \
+  --output maxpool-parity-scale
+```
+
+After both checks pass, reuse their verified receipts in the timed comparison.
+
+```bash
+turbobench compare supermario/world1-maxpool-v1 \
+  --left env-supermariobrosnes-turbo-emu@0.7.6 --right stable-retro@1.0.1 \
+  --parity-receipt maxpool-parity --parity-receipt maxpool-parity-scale \
+  --output maxpool-comparison
+```
 
 ## Breakout comparisons
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -77,6 +78,13 @@ class ResolvedProvider:
             for line in self.installed_lock
         ]
         return payload
+
+
+def provider_artifact_identity(provider: Mapping[str, Any]) -> tuple[str, str, str]:
+    """Bind evidence to the selected artifact, or to the exact source digest."""
+    selected = provider.get("selected_artifact") or {}
+    digest = selected.get("sha256") or provider.get("artifact_sha256", "")
+    return str(provider.get("provider", "")), str(provider.get("version", "")), str(digest)
 
 
 @dataclass(frozen=True)

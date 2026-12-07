@@ -29,6 +29,7 @@ from turbobench.profiles import (
 def test_workload_profiles_are_unified_and_complete() -> None:
     assert set(PROFILES) == {
         "supermario/world1-v1",
+        "supermario/world1-maxpool-v1",
         "breakout/start-v1",
         "breakout/firstwall-policy-v1",
         "vizdoom/basic-v1",
@@ -42,7 +43,7 @@ def test_workload_profiles_are_unified_and_complete() -> None:
         assert profile.grayscale
         assert profile.layout == "chw"
         assert profile.resize_algorithm == "area"
-        assert not profile.maxpool_last_two
+        assert profile.maxpool_last_two == (profile.id == "supermario/world1-maxpool-v1")
         assert profile.quick_parity_steps == 32
         assert profile.full_parity_steps == 4_096
         assert profile.measurement_steps == 256

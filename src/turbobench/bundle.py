@@ -8,6 +8,7 @@ from typing import Any
 
 from turbobench import DISTRIBUTION_NAME, RESULT_SCHEMA, __version__
 from turbobench.lifecycle import EXECUTION_PROTOCOL, AttestationError, require_attestation
+from turbobench.model import provider_artifact_identity
 from turbobench.profiles import (
     action_stream_hash,
     canonical_actions,
@@ -324,15 +325,8 @@ def _verify_consistency(
     parity_gate_path = root / "verification" / "parity-gate.json"
     parity_gate = read_json(parity_gate_path) if parity_gate_path.is_file() else None
     selected_identities = {
-        (
-            side["provider"],
-            side["version"],
-            side["artifact_sha256"],
-        )
-        for side in (
-            result["comparison"]["left"],
-            result["comparison"]["right"],
-        )
+        provider_artifact_identity(lock.get("providers", {}).get(side, {}))
+        for side in ("left", "right")
     }
     for shape, shape_result in result.get("comparison", {}).get("shapes", {}).items():
         raw_path = root / "raw" / f"shape-{shape}" / "pairs.json"

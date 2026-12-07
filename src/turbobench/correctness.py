@@ -32,45 +32,13 @@ def compare_traces(
         left.get("action_stream_sha256"),
         right.get("action_stream_sha256"),
     )
-    for field in (
-        "observation_sha256",
-        "raw_frame_sha256",
-        "raw_frame_shapes",
-        "ram_sha256",
-        "ram_shapes",
-    ):
-        _same(mismatches, f"initial.{field}", left.get("initial", {}).get(field), right.get("initial", {}).get(field))
-    _infos(
-        mismatches,
-        "initial.infos",
-        left.get("initial", {}).get("infos", []),
-        right.get("initial", {}).get("infos", []),
-        profile,
-    )
+    mismatches.extend(trace_record_mismatches(left.get("initial", {}), right.get("initial", {}), profile, step=0))
     left_steps = left.get("steps", [])
     right_steps = right.get("steps", [])
     if len(left_steps) != len(right_steps):
         mismatches.append({"field": "step_count", "left": len(left_steps), "right": len(right_steps)})
     for index, (left_step, right_step) in enumerate(zip(left_steps, right_steps, strict=False), start=1):
-        prefix = f"steps[{index}]"
-        for field in (
-            "observation_sha256",
-            "raw_frame_sha256",
-            "terminations",
-            "truncations",
-            "reset_lanes",
-            "ram_sha256",
-            "ram_shapes",
-        ):
-            _same(mismatches, f"{prefix}.{field}", left_step.get(field), right_step.get(field))
-        _float_list(
-            mismatches,
-            f"{prefix}.rewards",
-            left_step.get("rewards", []),
-            right_step.get("rewards", []),
-            exact=profile.native_transition_exact,
-        )
-        _infos(mismatches, f"{prefix}.infos", left_step.get("infos", []), right_step.get("infos", []), profile)
+        mismatches.extend(trace_record_mismatches(left_step, right_step, profile, step=index))
     _same(mismatches, "reset_points", left.get("reset_points"), right.get("reset_points"))
     _same(mismatches, "completion_step", left.get("completion_step"), right.get("completion_step"))
     expected_actions = [list(labels) for labels in profile.action_table.values()]
@@ -137,6 +105,25 @@ def compare_traces(
         "mismatch_count": len(mismatches),
         "first_mismatches": mismatches[:50],
     }
+
+
+def trace_record_mismatches(
+    left: dict[str, Any], right: dict[str, Any], profile: Profile, *, step: int,
+) -> list[dict[str, Any]]:
+    """Apply the same transition checks during execution and receipt generation."""
+    mismatches: list[dict[str, Any]] = []
+    prefix = f"steps[{step}]" if step else "initial"
+    fields = ("observation_sha256", "raw_frame_sha256", "ram_sha256", "ram_shapes")
+    fields += ("terminations", "truncations", "reset_lanes") if step else ("raw_frame_shapes",)
+    for field in fields:
+        _same(mismatches, f"{prefix}.{field}", left.get(field), right.get(field))
+    if step:
+        _float_list(
+            mismatches, f"{prefix}.rewards", left.get("rewards", []), right.get("rewards", []),
+            exact=profile.native_transition_exact,
+        )
+    _infos(mismatches, f"{prefix}.infos", left.get("infos", []), right.get("infos", []), profile)
+    return mismatches
 
 
 def compare_replays(left: dict[str, Any], right: dict[str, Any], profile: Profile) -> dict[str, Any]:

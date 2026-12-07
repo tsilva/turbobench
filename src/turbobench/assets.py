@@ -12,13 +12,15 @@ from turbobench.profiles import MARIO_ROM_SHA256
 from turbobench.util import sha256_file
 
 BREAKOUT_ROM_SHA256 = "376323f051c3c373c887fd83abead39d87d844ff283d435f4addbfc1710c6fd5"
+MARIO_WORLD1_STATE_SHA256 = {
+    "Level1-1": "905a2e5d8a1bcc8b5955d132a77a8244025d205c2c6a9b07404758d3b84174b5",
+    "Level1-2": "68d94ad097de8920a4ec5035be30cb6ec38b0bcdf48fcf65360c07b8e337900a",
+    "Level1-3": "f83f72d6e46d8ebe580bde2ce473faa1aa736640c9e99b4358867ace6c5d64bb",
+    "Level1-4": "d763572ad5ea3382b7ad901b3f4bfe991fc641cf5251f8223c32f532896ed8b6",
+}
 STATE_SHA256: dict[str, dict[str, str]] = {
-    "supermario/world1-v1": {
-        "Level1-1": "905a2e5d8a1bcc8b5955d132a77a8244025d205c2c6a9b07404758d3b84174b5",
-        "Level1-2": "68d94ad097de8920a4ec5035be30cb6ec38b0bcdf48fcf65360c07b8e337900a",
-        "Level1-3": "f83f72d6e46d8ebe580bde2ce473faa1aa736640c9e99b4358867ace6c5d64bb",
-        "Level1-4": "d763572ad5ea3382b7ad901b3f4bfe991fc641cf5251f8223c32f532896ed8b6",
-    },
+    "supermario/world1-v1": MARIO_WORLD1_STATE_SHA256,
+    "supermario/world1-maxpool-v1": MARIO_WORLD1_STATE_SHA256,
     "breakout/start-v1": {
         "Start": "7020a72745c7e1df9284e8da0dd1ddae1f1cf2ac8ca24fbc51b743c001195b79",
     },

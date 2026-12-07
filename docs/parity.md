@@ -103,5 +103,16 @@ names select either source below. Paths are relative to the profiles file.
 
 The suite lists each case's independently verifiable receipt. Failed cases
 retain their evidence in a `.partial` directory and the command exits with
-status 1. If native frames differ, the case reports the count and saves PNGs
-for up to the first three step and lane pairs under `verification/`.
+status 1. By default, cases run serially and the suite checks every transition.
+If native frames differ, the case reports the total count and saves PNGs for up
+to the first three step and lane pairs under `verification/`.
+
+For development, add `--jobs 6 --fail-fast` to the parity command above and
+select the `full` suite. `--jobs` sets the maximum number of concurrent
+cases. With `--fail-fast`, the candidate in each case compares its initial
+state and each subsequent transition against its authority trace. The first
+mismatch stops that replay, and the suite cancels other unfinished cases.
+`suite.json` lists those cases in `stopped_cases`. A frame mismatch retains
+the step, lane, and both frame hashes. To produce PNGs, rerun a named suite
+containing the failed case with `--fail-fast` omitted. A suite passes only
+if every requested case completes and passes.

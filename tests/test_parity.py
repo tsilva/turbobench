@@ -160,6 +160,44 @@ def test_comparison_reuses_one_shape_and_executes_a_missing_shape(
     assert correctness["16"]["correctness"]["source"] == "executed pair"
 
 
+
+def test_benchmark_reuses_receipt_for_selected_wheels(tmp_path: Path) -> None:
+    profile = get_profile("supermario/world1-v1")
+    authority = replace(
+        prepare_runtime(with_runtime(fake_resolved("stable-retro"), version="1.0.1")),
+        selected_artifact={"sha256": "a" * 64},
+    )
+    candidate = replace(
+        prepare_runtime(fake_resolved("env-supermariobrosnes-turbo-emu")),
+        selected_artifact={"sha256": "b" * 64},
+    )
+    assets = {"private_assets": {}, "portable_assets": {"required": False, "available": True}}
+    receipt, result = run_parity_resolved(
+        profile,
+        authority,
+        candidate,
+        tmp_path / "wheel-parity",
+        ParityOptions(steps=256, shapes=(1,)),
+        **assets,
+    )
+    assert result["passed"]
+
+    different_wheel = replace(candidate, selected_artifact={"sha256": "c" * 64})
+    gate = parity_gate_for_benchmark((receipt,), profile, (different_wheel, authority), (1,))
+    assert not gate["passed"]
+    assert any("different candidate artifact" in error for error in gate["errors"])
+
+    _bundle, result = run_comparison_resolved(
+        profile,
+        candidate,
+        authority,
+        tmp_path / "wheel-reuse",
+        ComparisonOptions(quick=True, parity_receipts=(receipt,)),
+        **assets,
+    )
+    assert result["comparison"]["shapes"]["1"]["correctness"]["source"] == "direct receipt"
+
+
 def test_receipt_for_a_different_candidate_artifact_fails_closed(
     parity_receipt: Path,
 ) -> None:

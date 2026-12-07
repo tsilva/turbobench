@@ -8,9 +8,12 @@ comparison never prepares the pinned authority implicitly.
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from turbobench import DISTRIBUTION_NAME, __version__
@@ -24,7 +27,7 @@ from turbobench.engine import (
     _trace,
 )
 from turbobench.lifecycle import EXECUTION_PROTOCOL, AttestationError, require_attestation
-from turbobench.model import Profile, ProviderRef, ResolvedProvider
+from turbobench.model import Profile, ProviderRef, ResolvedProvider, provider_artifact_identity
 from turbobench.parity_profiles import load_parity_profiles, replay_profile
 from turbobench.profiles import (
     action_stream_hash,
@@ -35,6 +38,7 @@ from turbobench.profiles import (
 )
 from turbobench.providers import load_providers
 from turbobench.resolution import resolve_pair
+from turbobench.runner_client import RunnerCancelled
 from turbobench.runtime import HARNESS_REQUIREMENTS, harness_source_hash, prepare_runtime
 from turbobench.system import host_record
 from turbobench.util import (
@@ -60,6 +64,8 @@ class ParityOptions:
     seed: int | None = None
     command: tuple[str, ...] = ()
     progress: Callable[[str], None] | None = field(default=None, compare=False, repr=False)
+    jobs: int = 1
+    fail_fast: bool = False
 
     def report_progress(self, message: str) -> None:
         if self.progress is not None:
@@ -74,6 +80,8 @@ def run_parity(
     *,
     authority_ref: ProviderRef | None = None,
 ) -> tuple[Path, dict[str, Any]]:
+    if options.jobs != 1 or options.fail_fast:
+        raise ValueError("parallelism and fail-fast require an environment replay suite")
     profile = get_profile(profile_id)
     resolved_authority, candidate, excluded = _prepare_parity_pair(
         profile, candidate_ref, options, authority_ref=authority_ref
@@ -147,6 +155,8 @@ def run_parity_suite(
 ) -> tuple[Path, dict[str, Any]]:
     if options.quick or any(value is not None for value in (options.steps, options.shapes, options.seed)):
         raise ValueError("use a named shorter replay suite instead of overriding its exact input stream")
+    if options.jobs < 1:
+        raise ValueError("parity jobs must be positive")
     profiles = load_parity_profiles(profiles_path, name)
     authority, candidate, excluded = _prepare_parity_pair(
         profiles[0], candidate_ref, options, authority_ref=authority_ref,
@@ -154,26 +164,56 @@ def run_parity_suite(
     )
     output = output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)
-    cases = {}
-    for profile in profiles:
-        assert profile.parity_replay is not None
-        case = profile.parity_replay["case"]
-        receipt, result = run_parity_resolved(
-            profile, authority, candidate, output / case, options, excluded=excluded
-        )
-        cases[case] = {
+
+    cancel = Event()
+    requested = {profile.parity_replay["case"]: profile for profile in profiles}
+
+    def run_case(case: str, profile: Profile) -> tuple[str, dict[str, Any]] | None:
+        if cancel.is_set():
+            return None
+        try:
+            receipt, result = run_parity_resolved(
+                profile, authority, candidate, output / case, options,
+                excluded=excluded, cancel=cancel,
+            )
+        except RunnerCancelled:
+            # This invocation owns the new suite directory. Only finalized case
+            # receipts belong in its inventory.
+            partial = output / f"{case}.partial"
+            if partial.is_dir():
+                shutil.rmtree(partial)
+            return None
+        return case, {
             "receipt": receipt.name,
             "receipt_id": read_json(receipt / "manifest.json")["receipt_id"],
             "profile": result["profile"],
             "passed": result["passed"],
             "frame_mismatches": result["frame_mismatches"],
         }
+
+    completed = {}
+    with ThreadPoolExecutor(max_workers=min(options.jobs, len(profiles))) as workers:
+        futures = [workers.submit(run_case, case, profile) for case, profile in requested.items()]
+        try:
+            for future in as_completed(futures):
+                item = future.result()
+                if item is not None:
+                    case, result = item
+                    completed[case] = result
+        except BaseException:
+            cancel.set()
+            raise
+
+    cases = {case: completed[case] for case in requested if case in completed}
+    stopped = [case for case in requested if case not in completed]
     summary = {
         "schema": "turbobench.parity-suite/v1",
         "suite": name,
-        "passed": all(case["passed"] for case in cases.values()),
+        "passed": not stopped and all(case["passed"] for case in cases.values()),
         "authority": authority.provider,
         "authority_present": True,
+        "requested_cases": list(requested),
+        "stopped_cases": stopped,
         "cases": cases,
     }
     summary["suite_sha256"] = canonical_json_hash(summary)
@@ -191,6 +231,7 @@ def run_parity_resolved(
     excluded: dict[str, tuple[dict[str, str], ...]] | None = None,
     private_assets: dict[str, Any] | None = None,
     portable_assets: dict[str, Any] | None = None,
+    cancel: Event | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     _require_parity_profile(profile)
     if not profile.compatible(authority.provider, candidate.provider) and not (
@@ -265,6 +306,7 @@ def run_parity_resolved(
                     assets,
                     asset_record,
                     side=side,
+                    cancel=cancel,
                 )
             if "reset-distribution" in profile.checks:
                 contract_attestations[side]["reset-distribution"] = _contract_attestation(
@@ -316,6 +358,7 @@ def run_parity_resolved(
                 trace_ram=require_ram,
                 snapshot_prefix_steps=snapshot_prefix,
                 snapshot_suffix_steps=snapshot_suffix,
+                cancel=cancel,
                 execution_spec_record=authority_spec,
                 contract_attestation=authority_attestation,
             )
@@ -331,18 +374,27 @@ def run_parity_resolved(
                 trace_ram=require_ram,
                 snapshot_prefix_steps=snapshot_prefix,
                 snapshot_suffix_steps=snapshot_suffix,
+                reference_trace=(
+                    partial / "raw" / f"shape-{shape}" / "trace-authority.json"
+                    if options.fail_fast else None
+                ),
+                cancel=cancel,
                 execution_spec_record=candidate_spec,
                 contract_attestation=candidate_attestation,
             )
+            if cancel is not None and "stopped_at_mismatch" in right_trace:
+                cancel.set()
             checks[str(shape)] = compare_traces(
                 left_trace, right_trace, profile, require_snapshot=True
             )
+            if options.fail_fast and not checks[str(shape)]["passed"] and cancel is not None:
+                cancel.set()
             if profile.parity_replay is not None:
                 from turbobench.parity_frames import frame_mismatches, write_frame_comparison
 
                 differing = frame_mismatches(left_trace, right_trace)
                 frames = []
-                if differing:
+                if differing and not options.fail_fast:
                     capture_steps = tuple(sorted({item[0] for item in differing[:3]}))
                     prefix = actions[: capture_steps[-1]]
                     prefix_hash = action_stream_hash(profile, prefix)
@@ -362,6 +414,12 @@ def run_parity_resolved(
                         frame["file"] = (directory / frame["file"]).relative_to(partial).as_posix()
                         frames.append(frame)
                 visuals[str(shape)] = {"count": len(differing), "examples": frames}
+                if differing and options.fail_fast:
+                    step, lane, expected, actual = differing[0]
+                    visuals[str(shape)]["first_difference"] = {
+                        "step": step, "lane": lane, "authority_sha256": expected,
+                        "candidate_sha256": actual,
+                    }
             options.report_progress(
                 f"Shape {shape}: {'passed' if checks[str(shape)]['passed'] else 'failed'}"
             )
@@ -718,8 +776,21 @@ def _verify_parity_suite(
         declared = {case["receipt"] for case in cases.values()}
         if declared != {path.name for path in root.iterdir() if path.is_dir()}:
             errors.append("parity suite receipt inventory differs")
-        if suite["passed"] != all(case["passed"] for case in cases.values()):
+        stopped = suite.get("stopped_cases", [])
+        requested = suite.get("requested_cases", list(cases))
+        if (
+            not isinstance(stopped, list) or not isinstance(requested, list)
+            or len(set(stopped)) != len(stopped)
+            or len(set(requested)) != len(requested)
+            or set(stopped) & cases.keys()
+            or set(requested) != cases.keys() | set(stopped)
+            or any(not isinstance(case, str) or Path(case).name != case for case in requested)
+        ):
+            errors.append("parity suite case coverage is inconsistent")
+        if suite["passed"] != (not stopped and all(case["passed"] for case in cases.values())):
             errors.append("parity suite pass flag is inconsistent")
+        if stopped:
+            errors.append("parity suite stopped before all replay cases completed")
         for name, case in cases.items():
             directory = root / case["receipt"]
             if (
@@ -838,7 +909,7 @@ def parity_gate_for_benchmark(
 
     errors: list[str] = []
     entries: list[dict[str, Any]] = []
-    selected = {_artifact_identity(provider) for provider in providers}
+    selected = {provider_artifact_identity(provider.portable()) for provider in providers}
     selected_by_provider = {identity[0]: identity for identity in selected}
     for receipt in receipts:
         verification = verify_parity_receipt(receipt)
@@ -869,8 +940,8 @@ def parity_gate_for_benchmark(
         ):
             errors.append(f"{receipt}: parity receipt uses an incompatible action stream")
             continue
-        authority = _artifact_identity_payload(lock["providers"]["authority"])
-        candidate = _artifact_identity_payload(lock["providers"]["candidate"])
+        authority = provider_artifact_identity(lock["providers"]["authority"])
+        candidate = provider_artifact_identity(lock["providers"]["candidate"])
         if candidate not in selected:
             errors.append(f"{receipt}: parity receipt binds a different candidate artifact")
             continue
@@ -914,8 +985,8 @@ def parity_gate_for_benchmark(
             }
             continue
         if benchmark_profile.authority not in selected_by_provider:
-            left = transitive_entries.get(_artifact_identity(providers[0]))
-            right = transitive_entries.get(_artifact_identity(providers[1]))
+            left = transitive_entries.get(selected_by_provider[providers[0].provider])
+            right = transitive_entries.get(selected_by_provider[providers[1].provider])
             if (
                 left is not None
                 and right is not None
@@ -968,18 +1039,6 @@ def _receipt_covers(entry: dict[str, Any], profile: Profile, shape: int) -> bool
         record.get("sha256") == action_stream_hash(profile, recorded)
         and recorded[: profile.measurement_steps].tobytes() == required.tobytes()
     )
-
-
-def _artifact_identity(provider: ResolvedProvider) -> tuple[str, str, str]:
-    selected = provider.selected_artifact or {}
-    digest = str(selected.get("sha256") or provider.artifact_sha256)
-    return provider.provider, provider.version, digest
-
-
-def _artifact_identity_payload(provider: dict[str, Any]) -> tuple[str, str, str]:
-    selected = provider.get("selected_artifact") or {}
-    digest = str(selected.get("sha256") or provider.get("artifact_sha256", ""))
-    return str(provider.get("provider", "")), str(provider.get("version", "")), digest
 
 
 def _finalize_parity_manifest(receipt: Path) -> dict[str, Any]:

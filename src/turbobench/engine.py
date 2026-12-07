@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cache
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from turbobench import DISTRIBUTION_NAME, RESULT_SCHEMA, __version__
@@ -862,6 +863,7 @@ def _contract_attestation(
     side: str,
     frame_skip: int | None = None,
     noop_reset_max: int = 0,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     spec = _execution_spec_for(
         provider,
@@ -891,6 +893,7 @@ def _contract_attestation(
             provider,
             request,
             log_path=directory / f"{side}-{spec_hash}.log",
+            cancel=cancel,
         )
         write_json(path, response)
     attestation = response.get("contract_attestation")
@@ -917,6 +920,8 @@ def _trace(
     snapshot_prefix_steps: int = 0,
     snapshot_suffix_steps: int = 0,
     capture_steps: tuple[int, ...] | None = None,
+    reference_trace: Path | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     path = bundle / "raw" / f"shape-{shape}" / f"trace-{side}.json"
     if path.is_file():
@@ -936,10 +941,13 @@ def _trace(
     }
     if capture_steps is not None:
         request["capture_steps"] = list(capture_steps)
+    if reference_trace is not None:
+        request["reference_trace_path"] = str(reference_trace)
     response = invoke_runner(
         provider,
         request,
         log_path=bundle / "raw" / f"shape-{shape}" / f"trace-{side}.log",
+        cancel=cancel,
     )
     write_json(path, response)
     _require_evidence_binding(response, execution_spec_record, contract_attestation)

@@ -10,7 +10,8 @@ turbobench gives reinforcement-learning environment authors and users a provider
 - Expose semantic-fidelity workflows as `parity` and `verify-parity`, using explicit candidate and authority roles without retaining oracle-named commands.
 - Keep official parity profiles immutable, versioned, declarative, and stored in turbobench; each profile must pin its exact authority, workload, quick workload, and required checks, and every change to those commitments must create a new profile version that environments adopt explicitly.
 - Allow environments to declare named diagnostic parity suites that select exact replay cases. Resolve standalone action programs and verified model-backed action captures to the same fixed input stream for both providers.
-- On replay frame mismatches, retain the total count and show the earliest differing frames from both providers with the changed pixels highlighted.
+- Allow named replay suites to run cases concurrently and optionally stop at the first mismatch. A stopped suite fails and lists any cases it did not complete.
+- In exhaustive replay mode, report the total frame mismatch count and show the earliest differing frames from both providers with changed pixels highlighted. In fail-fast mode, retain the first mismatch from the trace without replaying extra frames.
 - Use the original upstream provider as the semantic authority whenever direct comparison is possible; a Turbo authority is permitted only when direct comparison is impossible and the reason is declared by the profile.
 - Allow profiles to select only standard turbobench check types rather than execute arbitrary callbacks.
 - Require every parity profile to check exact action identity, observations, native frames, rewards, termination, truncation, resets, and selected information, plus every profile-specific exact or distributional check; missing required evidence must fail, and only declared lossless representation conversion may precede comparison.
@@ -27,6 +28,7 @@ turbobench gives reinforcement-learning environment authors and users a provider
 - Use one workload definition across parity, light comparison, and full comparison while keeping parity as a separate command; make full comparison include light-comparison guarantees, and reuse compatible evidence without requiring comparisons to run canonical parity.
 - Contract validation, correctness, timing, and replay must use phase-isolated provider processes and fresh environment instances; no operation excluded from timing may mutate an instance used for timed measurement.
 - Compare providers only when they are explicitly compatible with the same logical environment and workload; never rank or compare different games or unmatched workloads.
+- When a Stable Retro workload requests max pooling, pool the last two RGB frames reached during each action repeat before grayscale conversion and resizing. Preserve the final frame separately for native-frame parity.
 - The first complete release must support `env-supermariobrosnes-turbo-emu`, `env-breakoutatari2600-turbo-native`, `env-stableretro-turbo`, and `env-vizdoom-turbo` against their compatible upstream or Turbo providers.
 - Support latest eligible package releases, exact package versions, exact local distribution artifacts, and clean local checkouts while resolving every run to isolated, exact, hash-recorded runtime artifacts.
 - Use matched correctness checks, alternating paired measurements, statistical uncertainty, system-load gates, and complete provenance before treating a result as valid.

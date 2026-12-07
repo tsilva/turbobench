@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 from pathlib import Path
+from threading import Barrier
 from zipfile import ZipFile
 
 import numpy as np
@@ -124,3 +125,59 @@ def test_replay_suite_evidence_and_native_frame_examples(
         assert example["step"] == 2 and example["changed_pixels"] == 96 * 128
         with Image.open(receipt / case["receipt"] / example["file"]) as panel:
             assert panel.format == "PNG"
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_parallel_fail_fast_stops_candidate_and_other_cases(
+    replay_config: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mismatch: bool,
+) -> None:
+    authority = prepare_runtime(with_runtime(fake_resolved("stable-retro"), version="1.0.1"))
+    candidate = prepare_runtime(fake_resolved("env-supermariobrosnes-turbo-emu"))
+    monkeypatch.setattr(
+        parity, "_prepare_parity_pair", lambda *args, **kwargs: (authority, candidate, {})
+    )
+    monkeypatch.setattr(parity, "discover_assets", lambda _: ({}, {"required": False}))
+    original_trace = parity._trace
+    active_cases = Barrier(2)
+
+    def synchronized_trace(bundle, provider, profile, shape, *args, side, **kwargs):
+        assert side in {"authority", "candidate"}
+        first_level = profile.states == ("Level1-1",)
+        if side == "authority":
+            active_cases.wait(timeout=15)
+            if mismatch and not first_level:
+                assert kwargs["cancel"].wait(timeout=15)
+        trace = original_trace(bundle, provider, profile, shape, *args, side=side, **kwargs)
+        if mismatch and side == "authority" and first_level:
+            trace["steps"][1]["raw_frame_sha256"][0] = "f" * 64
+            write_json(bundle / "raw" / "shape-1" / "trace-authority.json", trace)
+        return trace
+
+    monkeypatch.setattr(parity, "_trace", synchronized_trace)
+    receipt, summary = parity.run_parity_suite(
+        replay_config,
+        "full",
+        ProviderRef(candidate.provider, "version", "0.7.4"),
+        tmp_path / "receipt",
+        parity.ParityOptions(jobs=2, fail_fast=True),
+    )
+    assert summary["requested_cases"] == ["Level1-1", "Level1-2"]
+    assert summary["passed"] is not mismatch
+    assert parity.verify_parity_receipt(receipt)["passed"] is not mismatch
+    if mismatch:
+        assert summary["stopped_cases"] == ["Level1-2"]
+        assert list(summary["cases"]) == ["Level1-1"]
+        assert not (receipt / "Level1-2.partial").exists()
+        case = summary["cases"]["Level1-1"]
+        assert case["frame_mismatches"]["1"]["first_difference"]["step"] == 2
+        candidate_trace = read_json(
+            receipt / case["receipt"] / "raw" / "shape-1" / "trace-candidate.json"
+        )
+        assert candidate_trace["stopped_at_mismatch"] == 2
+        assert len(candidate_trace["steps"]) == 2
+    else:
+        assert summary["stopped_cases"] == []
+        assert list(summary["cases"]) == ["Level1-1", "Level1-2"]
