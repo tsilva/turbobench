@@ -6,7 +6,7 @@ description: Build, audit, publish, monitor, or verify turbobench-cli Python rel
 # Build Release
 
 Read and apply the shared `$private-skills_release-workflow` skill at
-`/Users/tsilva/.codex/skills/private-skills/private-skills_release-workflow/SKILL.md` before execution.
+`/Users/tsilva/.agents/skills/private-skills_release-workflow/SKILL.md` before execution.
 It owns common preflight, publication safeguards, `$private-skills_push` integration,
 workflow monitoring, verification, and reporting. The rules below are this
 project's adapter; they retain its invocation default and required gates.
@@ -56,7 +56,7 @@ the portable release gate. Download `release-v<version>` into a fresh external
 directory, then audit its existing artifacts:
 
 ```bash
-python3 .codex/skills/turbobench_build-release/scripts/release_build.py audit \
+python3 .agents/skills/turbobench_build-release/scripts/release_build.py audit \
   --version <version> --dist-dir <download-directory>
 ```
 
@@ -109,7 +109,7 @@ the GitHub Release for the same tag.
 Use the existing exact-version verifier:
 
 ```bash
-python3 .codex/skills/turbobench_build-release/scripts/release_build.py \
+python3 .agents/skills/turbobench_build-release/scripts/release_build.py \
   wait-pypi --version <version>
 ```
 

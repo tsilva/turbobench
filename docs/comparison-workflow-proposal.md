@@ -262,7 +262,7 @@ The user approved implementation of this proposal. These bullets are recorded in
 - Proof packages must use versioned, machine-verifiable schemas that bind benchmark evidence, policy provenance, replay evidence, and every derived showcase asset.
 
 Proposed project skill: `turbobench_comparison-showcase`, located at
-`.codex/skills/turbobench_comparison-showcase/SKILL.md`. It would route future requests to
+`.agents/skills/turbobench_comparison-showcase/SKILL.md`. It would route future requests to
 the approved style and this workflow document, require locked policy metadata
 and verified evidence before rendering, keep comparison logic in TurboBench,
 and verify full-resolution README assets. Its agent instructions would clearly
