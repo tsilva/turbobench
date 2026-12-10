@@ -143,7 +143,7 @@ def test_release_filtering_surfaces_quarantine_yanked_prerelease_and_python() ->
     metadata = _metadata(
         {
             "1.0.0": [_file(NOW - timedelta(days=30))],
-            "1.1.0": [_file(NOW - timedelta(days=2))],
+            "1.1.0": [_file(NOW - timedelta(hours=12))],
             "1.2.0": [_file(NOW - timedelta(days=30), yanked=True)],
             "1.3.0rc1": [_file(NOW - timedelta(days=30))],
             "1.4.0": [_file(NOW - timedelta(days=30), requires="<3.14")],
@@ -154,7 +154,7 @@ def test_release_filtering_surfaces_quarantine_yanked_prerelease_and_python() ->
     )
     assert [item.version for item in candidates] == ["1.1.0", "1.0.0"]
     reasons = {(item["version"], item["reason"]) for item in excluded}
-    assert ("1.1.0", "seven-day-quarantine") in reasons
+    assert ("1.1.0", "24-hour-quarantine") in reasons
     assert ("1.2.0", "yanked") in reasons
     assert ("1.3.0rc1", "prerelease") in reasons
     assert ("1.4.0", "python-3.14-incompatible") in reasons
@@ -165,13 +165,13 @@ def test_latest_resolves_newest_eligible_tuple_and_exact_newer_is_diagnostic() -
     common = _metadata(
         {
             "1.3.0": [_file(NOW - timedelta(days=30))],
-            "1.3.1": [_file(NOW - timedelta(days=2))],
+            "1.3.1": [_file(NOW - timedelta(hours=12))],
         }
     )
     turbo = _metadata(
         {
             "1.3.0.post2": [_file(NOW - timedelta(days=20))],
-            "1.3.1.post1": [_file(NOW - timedelta(days=1))],
+            "1.3.1.post1": [_file(NOW - timedelta(hours=6))],
         }
     )
     latest = resolve_pair(
@@ -193,17 +193,17 @@ def test_latest_resolves_newest_eligible_tuple_and_exact_newer_is_diagnostic() -
         metadata={"env-vizdoom-turbo": turbo, "vizdoom": common},
     )
     assert exact.left.diagnostic_reasons == (
-        "exact version is inside the seven-day quarantine",
+        "exact version is inside the 24-hour quarantine",
     )
     assert exact.right.diagnostic_reasons == (
-        "exact version is inside the seven-day quarantine",
+        "exact version is inside the 24-hour quarantine",
     )
 
 
-def test_exact_supermario_release_is_quarantine_exempt() -> None:
+def test_exact_supermario_release_has_no_quarantine_exemption() -> None:
     profile = get_profile("supermario/world1-v1")
     candidate = _metadata(
-        {"0.6.4": [_file(NOW - timedelta(days=1), requires=">=3.9")]}
+        {"0.6.4": [_file(NOW - timedelta(hours=12), requires=">=3.9")]}
     )
     baseline = _metadata(
         {"1.0.1": [_file(NOW - timedelta(days=30), requires=">=3.9")]}
@@ -221,20 +221,22 @@ def test_exact_supermario_release_is_quarantine_exempt() -> None:
         },
     )
 
-    assert not result.left.diagnostic_reasons
+    assert result.left.diagnostic_reasons == (
+        "exact version is inside the 24-hour quarantine",
+    )
     assert not result.right.diagnostic_reasons
     assert (
         "0.6.4",
-        "seven-day-quarantine",
+        "24-hour-quarantine",
     ) in {
         (item["version"], item["reason"])
         for item in result.excluded["env-supermariobrosnes-turbo-emu"]
     }
 
 
-def test_exact_breakout_release_is_quarantine_exempt() -> None:
+def test_exact_breakout_release_has_no_quarantine_exemption() -> None:
     profile = get_profile("breakout/start-v1")
-    candidate = _metadata({"0.5.6": [_file(NOW - timedelta(days=1))]})
+    candidate = _metadata({"0.5.6": [_file(NOW - timedelta(hours=12))]})
     baseline = _metadata({"1.0.1": [_file(NOW - timedelta(days=30))]})
 
     result = resolve_pair(
@@ -250,10 +252,12 @@ def test_exact_breakout_release_is_quarantine_exempt() -> None:
     )
 
     assert not result.left.diagnostic_reasons
-    assert not result.right.diagnostic_reasons
+    assert result.right.diagnostic_reasons == (
+        "exact version is inside the 24-hour quarantine",
+    )
     assert (
         "0.5.6",
-        "seven-day-quarantine",
+        "24-hour-quarantine",
     ) in {
         (item["version"], item["reason"])
         for item in result.excluded["env-breakoutatari2600-turbo-native"]

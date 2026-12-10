@@ -21,7 +21,7 @@ Provider references accept:
 - `provider@checkout:/absolute/path` for a local source checkout.
 
 `latest` excludes prereleases, yanked releases, incompatible artifacts, and
-releases still inside the seven-day quarantine. Every run resolves its selectors
+releases still inside the 24-hour quarantine. Every run resolves its selectors
 to exact, isolated, hash-recorded artifacts. Local checkout and artifact selectors
 are supported by independent comparisons and parity, not the two-host release
 workflow.

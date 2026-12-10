@@ -19,10 +19,7 @@ from turbobench.model import Profile, ProviderDefinition, ProviderRef, ResolvedP
 from turbobench.providers import lineage_version
 from turbobench.util import canonical_json_hash, sha256_file
 
-SEVEN_DAYS = timedelta(days=7)
-EXACT_QUARANTINE_EXEMPT_PROVIDERS = frozenset(
-    {"env-breakoutatari2600-turbo-native", "env-supermariobrosnes-turbo-emu"}
-)
+QUARANTINE = timedelta(hours=24)
 PYPI_URL = "https://pypi.org/pypi/{project}/json"
 
 
@@ -130,8 +127,8 @@ def pypi_candidates(
             yanked=False,
         )
         candidates.append(candidate)
-        if current - uploaded < SEVEN_DAYS:
-            excluded.append({"version": str(version), "reason": "seven-day-quarantine"})
+        if current - uploaded < QUARANTINE:
+            excluded.append({"version": str(version), "reason": "24-hour-quarantine"})
     candidates.sort(key=lambda item: Version(item.version), reverse=True)
     return candidates, excluded
 
@@ -145,7 +142,7 @@ def _parse_uploaded(value: Any) -> datetime | None:
 
 
 def _eligible_latest(candidates: list[ReleaseCandidate], now: datetime) -> list[ReleaseCandidate]:
-    return [candidate for candidate in candidates if now - candidate.uploaded >= SEVEN_DAYS]
+    return [candidate for candidate in candidates if now - candidate.uploaded >= QUARANTINE]
 
 
 def _release_to_resolved(
@@ -233,11 +230,8 @@ def resolve_pair(
             if selected is None:
                 raise ValueError(f"{reference.provider}@{reference.value} is unavailable or incompatible")
             reasons: tuple[str, ...] = ()
-            if (
-                current - selected.uploaded < SEVEN_DAYS
-                and reference.provider not in EXACT_QUARANTINE_EXEMPT_PROVIDERS
-            ):
-                reasons = ("exact version is inside the seven-day quarantine",)
+            if current - selected.uploaded < QUARANTINE:
+                reasons = ("exact version is inside the 24-hour quarantine",)
             resolved[side] = _release_to_resolved(
                 definition,
                 selected,
@@ -250,7 +244,7 @@ def resolve_pair(
     }
     for side, eligible in eligible_by_side.items():
         if not eligible:
-            raise ValueError(f"no seven-day-eligible release for {refs[side].provider}")
+            raise ValueError(f"no 24-hour-eligible release for {refs[side].provider}")
     if len(latest_sides) == 2:
         compatible: list[tuple[ResolvedProvider, ResolvedProvider]] = []
         for left_candidate in eligible_by_side["left"]:
@@ -264,7 +258,7 @@ def resolve_pair(
                 if _lineages_match(left, right):
                     compatible.append((left, right))
         if not compatible:
-            raise ValueError("no seven-day-eligible compatible provider release tuple")
+            raise ValueError("no 24-hour-eligible compatible provider release tuple")
         resolved["left"], resolved["right"] = max(compatible, key=_compatible_tuple_key)
     elif latest_sides:
         side = latest_sides[0]
@@ -283,7 +277,7 @@ def resolve_pair(
         )
         if selected is None:
             raise ValueError(
-                f"no seven-day-eligible {refs[side].provider} release is compatible with "
+                f"no 24-hour-eligible {refs[side].provider} release is compatible with "
                 f"{resolved[other].provider}@{resolved[other].version}"
             )
         resolved[side] = _release_to_resolved(
