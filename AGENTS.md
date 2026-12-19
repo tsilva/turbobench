@@ -26,3 +26,13 @@ requirements, and approval gates in the project adapter.
 ## Benchmark infrastructure privacy
 
 Never publish or print benchmark machine hostnames, IP addresses, ports, SSH aliases, login names, private tracking URLs, or other machine access/location details. Report hardware specifications only. Keep historical proofs with access details private; do not export or upload them.
+
+## Private case study
+
+<!-- private-devlogs:enabled -->
+For authorized development, follow `../private-devlogs/AGENTS.md` from this
+Git root. Read the shared log in `../env-SuperMarioBrosNes-turbo-emu` and
+run the writer from here. Silently record only significant challenges that
+affect the Mario comparison, how they were addressed and what the evidence
+establishes. Skip routine, unrelated and read-only work. If the private
+checkout is absent, skip capture. Keep logs out of this project's Git history.
