@@ -160,6 +160,30 @@ def test_release_filtering_surfaces_quarantine_yanked_prerelease_and_python() ->
     assert ("1.4.0", "python-3.14-incompatible") in reasons
 
 
+def test_latest_release_is_eligible_at_exactly_24_hours() -> None:
+    common = _metadata(
+        {
+            "1.3.0": [_file(NOW - timedelta(hours=24))],
+            "1.3.1": [_file(NOW - timedelta(hours=23))],
+        }
+    )
+    _, excluded = pypi_candidates(
+        BUILTIN_PROVIDERS["vizdoom"], python_minor="3.14", now=NOW, metadata=common
+    )
+    assert excluded == [{"version": "1.3.1", "reason": "24-hour-quarantine"}]
+
+    turbo = _metadata({"1.3.0.post2": [_file(NOW - timedelta(hours=24))]})
+    latest = resolve_pair(
+        get_profile("vizdoom/basic-v1"),
+        parse_provider_ref("env-vizdoom-turbo"),
+        parse_provider_ref("vizdoom"),
+        BUILTIN_PROVIDERS,
+        now=NOW,
+        metadata={"env-vizdoom-turbo": turbo, "vizdoom": common},
+    )
+    assert latest.right.version == "1.3.0"
+
+
 def test_latest_resolves_newest_eligible_tuple_and_exact_newer_is_diagnostic() -> None:
     profile = get_profile("vizdoom/basic-v1")
     common = _metadata(
