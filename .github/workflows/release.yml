@@ -42,7 +42,7 @@ jobs:
           dispatch-branch: main
           dispatch-sha: ${{ inputs.ref }}
 
-      - uses: tsilva/.github/.github/actions/setup-python-uv@c73183789a39ae9cb2543ae5c3059c8cbe64121a
+      - uses: tsilva/.github/.github/actions/setup-python-uv@2847031508ac85758de6089ba3f90c90989c29b7
         with:
           python-version: "${{ env.PYTHON_VERSION }}"
           uv-version: "0.11.13"
